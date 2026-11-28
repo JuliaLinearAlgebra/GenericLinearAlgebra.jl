@@ -10,7 +10,7 @@ on:
   merge_group:
   workflow_dispatch:
   schedule:
-    - cron: '0 0 1 * *'
+    - cron: '0 23 * * 0'
 jobs:
   finalize:
     timeout-minutes: 10
