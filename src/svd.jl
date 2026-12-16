@@ -181,6 +181,11 @@ function __svd!(
                     # We are done!
                     return nothing
                 else
+                    # The threshold was estimated for the block n1:n2, so it doesn't
+                    # apply above the block
+                    if n2i <= n1
+                        thresh = zero(thresh)
+                    end
                     if abs(e[n2i-1]) > thresh
                         n2 = n2i
                         break
@@ -193,7 +198,7 @@ function __svd!(
                 if _n1 == 1
                     n1 = _n1
                     break
-                elseif abs(e[_n1-1]) < thresh
+                elseif abs(e[_n1-1]) <= thresh
                     n1 = _n1
                     break
                 end
