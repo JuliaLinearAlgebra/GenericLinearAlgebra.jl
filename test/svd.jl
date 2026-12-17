@@ -293,4 +293,15 @@ using Test, GenericLinearAlgebra, LinearAlgebra, Quaternions, DoubleFloats
         @test_throws ArgumentError("please convert to upper bidiagonal") GenericLinearAlgebra.svdDemmelKahan!(B, 1, size(B, 1), 1.0)
         @test_throws ArgumentError("please convert to upper bidiagonal") GenericLinearAlgebra.__svd!(B)
     end
+
+    @testset "Exact zero superdiagonal splits the active block" begin
+        # the block [1 1; 0 1] has singular values golden ratio and its inverse
+        σ = [(1 + sqrt(big(5))) / 2, (sqrt(big(5)) - 1) / 2, 0]
+        @test svdvals(BigFloat[0 0 0; 0 1 1; 0 0 1]) ≈ σ
+        @test GenericLinearAlgebra._svdvals!(Bidiagonal(BigFloat[0, 1, 1], BigFloat[0, 1], :U)) ≈ σ
+        # the threshold of the trailing block must not discard δ in the leading block
+        δ = eps(BigFloat) / 4
+        B = Bidiagonal(BigFloat[0, 0, 2, 1], BigFloat[δ, 0, δ], :U)
+        @test GenericLinearAlgebra._svdvals!(B)[3] ≈ δ
+    end
 end
