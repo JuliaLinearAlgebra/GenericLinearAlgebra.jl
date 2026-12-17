@@ -1,4 +1,4 @@
-using Test, GenericLinearAlgebra, LinearAlgebra
+using Test, GenericLinearAlgebra, LinearAlgebra, Random, DoubleFloats
 
 @testset "The General eigenvalue problem" begin
 
@@ -246,5 +246,116 @@ using Test, GenericLinearAlgebra, LinearAlgebra
         @test tril(A, -2) ≈ zeros(n, n) atol = 1e-14
         @test eigvals(HF.H) ≈ eigvals(LHF.H) ≈ eigvals(A)
         @test HF.H \ ones(n) ≈ Matrix(HF.H) \ ones(n)
+    end
+
+    # Largest relative backward error `‖A v - λ v‖ / (‖A‖ ‖v‖)` over the computed eigenpairs
+    function backward_error(A, F)
+        nrm = opnorm(A, 1)
+        return maximum(eachindex(F.values); init = zero(real(eltype(A)))) do j
+            v = F.vectors[:, j]
+            norm(A * v - F.values[j] * v) / (nrm * norm(v))
+        end
+    end
+
+    @testset "Eigenvectors" begin
+        Random.seed!(1234)
+
+        @testset "$T, n = $n, $(cplx ? "complex" : "real")" for T in (BigFloat, Double64),
+                                                                 cplx in (false, true),
+                                                                 n in (1, 2, 3, 6, 25)
+            A = cplx ? randn(ComplexF64, n, n) : randn(n, n)
+            AT = (cplx ? Complex{T} : T).(A)
+            F = eigen(AT)
+            @test backward_error(AT, F) < 10 * n * eps(T)
+            @test all(v -> norm(v) ≈ 1, eachcol(F.vectors))
+            FL = eigen(A)
+            @test eltype(F.values) == (eltype(FL.values) <: Real ? T : Complex{T})
+            @test F.values ≈ FL.values
+            # Each vector matches LAPACK's up to a phase
+            @test all(j -> isapprox(abs(dot(FL.vectors[:, j], F.vectors[:, j])), 1; rtol = 1e-10),
+                      eachindex(F.values))
+            if eltype(F.vectors) <: Complex
+                for v in eachcol(F.vectors)
+                    _, i = findmax(abs.(v))
+                    @test iszero(imag(v[i])) && real(v[i]) > 0
+                end
+            end
+            if !cplx
+                # Complex pairs are adjacent (sorted by real, then imaginary part) and exact
+                # conjugates.
+                for j in findall(λ -> imag(λ) < 0, F.values)
+                    @test F.values[j+1] == conj(F.values[j])
+                    @test F.vectors[:, j+1] == conj(F.vectors[:, j])
+                end
+            end
+            @test eigvecs(AT) == F.vectors
+        end
+
+        @testset "real eigenvalues" begin
+            X = big.(randn(6, 6))
+            A = X * Diagonal(big.(1:6)) / X
+            F = eigen(A)
+            @test F.values isa Vector{BigFloat}
+            @test F.values ≈ 1:6
+            @test backward_error(A, F) < 60 * eps(BigFloat)
+        end
+
+        @testset "symmetric and Hermitian input" for T in (BigFloat, Complex{BigFloat})
+            A64 = randn(T <: Complex ? ComplexF64 : Float64, 6, 6)
+            A64 = A64 + A64'
+            A = T.(A64)
+            F = eigen(A)
+            # Whether the values of a complex Hermitian matrix come back as a complex
+            # vector depends on the Julia version; match LinearAlgebra's choice.
+            @test (eltype(F.values) <: Real) == (eltype(eigen(A64).values) <: Real)
+            @test all(iszero ∘ imag, F.values)
+            @test eigen!(copy(A)).values isa Vector{BigFloat}
+            @test F.vectors' * F.vectors ≈ I
+            @test backward_error(A, F) < 60 * eps(BigFloat)
+        end
+
+        @testset "defective matrices" begin
+            J = big.([2.0 1 0; 0 2 1; 0 0 2])
+            F = eigen(J)
+            @test all(isfinite, F.vectors)
+            @test F.values == [2, 2, 2]
+            @test backward_error(J, F) < 10 * eps(BigFloat)
+            # A matrix from the "Issue 67" testset, with two double eigenvalues
+            A = BigFloat.([
+                1 -2 1 -1 -1 0
+                0 1 0 1 0 1
+                1 -1 2 0 -1 0
+                0 1 0 2 1 1
+                1 0 1 0 0 0
+                0 -1 1 -1 -2 0
+            ])
+            F = eigen!(copy(A); maxiter = 1500)
+            @test all(isfinite, F.vectors)
+            @test backward_error(A, F) < 60 * eps(BigFloat)
+        end
+
+        @testset "keywords" begin
+            A = big.(randn(5, 5))
+            F = eigen(A; sortby = nothing)
+            @test backward_error(A, F) < 50 * eps(BigFloat)
+            @test sort(F.values; by = LinearAlgebra.eigsortby) == eigen(A).values
+            @test eigen(A; permute = false, scale = false).values == eigen(A).values
+            A = big.(randn(ComplexF64, 8, 8))
+            F = eigen!(copy(A); shiftmethod = :Rayleigh)
+            @test backward_error(A, F) < 80 * eps(BigFloat)
+        end
+
+        @testset "UpperHessenberg, $T" for T in (Float64, BigFloat, Complex{BigFloat})
+            H = UpperHessenberg(T.(randn(T <: Complex ? ComplexF64 : Float64, 7, 7)))
+            F = eigen(H)
+            @test backward_error(Matrix(H), F) < 70 * eps(real(T))
+            @test F.values ≈ eigen(Matrix(H)).values
+        end
+
+        @testset "empty matrix" begin
+            F = eigen(zeros(BigFloat, 0, 0))
+            @test F.values == BigFloat[]
+            @test size(F.vectors) == (0, 0)
+        end
     end
 end

@@ -18,23 +18,23 @@ function _givens(f::R, g::R) where {R<:Real}
     return f / r, g / r, r
 end
 
-# Replace rows `i1`, `i2` of `M[:, cols]` by `[c s; -s c]` times them.
+# Replace rows `i1`, `i2` of `M[:, cols]` by `[c̄ s̄; -s c]` times them.
 function _rotrows!(M::AbstractMatrix, c, s, i1::Integer, i2::Integer, cols)
     for j in cols
         x, y = M[i1, j], M[i2, j]
-        M[i1, j] = c * x + s * y
+        M[i1, j] = conj(c) * x + conj(s) * y
         M[i2, j] = -s * x + c * y
     end
     return M
 end
 _rotrows!(::Nothing, c, s, i1, i2, cols) = nothing
 
-# Replace columns `j1`, `j2` of `M[rows, :]` by them times `[c -s; s c]`.
+# Replace columns `j1`, `j2` of `M[rows, :]` by them times `[c -s̄; s c̄]`.
 function _rotcols!(M::AbstractMatrix, c, s, j1::Integer, j2::Integer, rows)
     for i in rows
         x, y = M[i, j1], M[i, j2]
         M[i, j1] = c * x + s * y
-        M[i, j2] = -s * x + c * y
+        M[i, j2] = -conj(s) * x + conj(c) * y
     end
     return M
 end
@@ -413,10 +413,11 @@ end
 
 # Solve `(b S - a T) x = 0` in rows `1:k0-1`, given `x[k0:end]`, by back-substitution
 # over the 1×1 and 2×2 diagonal blocks of `S`. Pivots smaller than `dmin` are replaced
-# by `dmin`, so that an eigenvalue repeated above gives a finite solution.
-function _gschur_backsubstitute!(x::AbstractVector, S::AbstractMatrix{R}, T::AbstractMatrix{R},
-                                 a, b, k0::Integer, kend::Integer, dmin::R) where {R<:Real}
-    xbig = sqrt(floatmax(R))
+# by `dmin`, so that an eigenvalue repeated above gives a finite solution. `T` is upper
+# triangular, or `I` for the standard eigenproblem.
+function _gschur_backsubstitute!(x::AbstractVector, S::AbstractMatrix, T,
+                                 a, b, k0::Integer, kend::Integer, dmin::Real)
+    xbig = sqrt(floatmax(real(eltype(x))))
     m(r, c) = b * S[r, c] - a * T[r, c]
     rhs(r, jlo) = -sum(c -> m(r, c) * x[c], jlo:kend)
     j = k0 - 1
@@ -451,10 +452,12 @@ function _gschur_backsubstitute!(x::AbstractVector, S::AbstractMatrix{R}, T::Abs
     return x
 end
 
-# Right eigenvectors `Z X` of a pencil in generalized real Schur form `(S, T)` with right
-# Schur vectors `Z`, each scaled so that its largest component has `|re| + |im| = 1`.
-function _gschur_vectors(S::AbstractMatrix{R}, T::AbstractMatrix{R}, Z::AbstractMatrix{R},
-                         vals::AbstractVector) where {R<:Real}
+# Right eigenvectors `Z X` of a pencil `(S, T)` in generalized Schur form with right Schur
+# vectors `Z`, unnormalized. `S` is upper triangular, or real upper quasi-triangular with
+# a 2×2 diagonal block for each complex conjugate pair of eigenvalues; `T` is upper
+# triangular, or `I` for the standard eigenproblem.
+function _gschur_vectors(S::AbstractMatrix, T, Z::AbstractMatrix, vals::AbstractVector)
+    R = real(eltype(S))
     n = size(S, 1)
     safmin, ulp = floatmin(R), eps(R)
     anorm = maximum(c -> sum(r -> abs(S[r, c]), 1:min(c + 1, n)), 1:n; init = zero(R))
@@ -482,7 +485,7 @@ function _gschur_vectors(S::AbstractMatrix{R}, T::AbstractMatrix{R}, Z::Abstract
             view(X, :, k + 1) .= conj.(x)
             k += 2
         else
-            # Real eigenvalue `S[k, k] / T[k, k]`, possibly infinite: `(b S - a T) x = 0`
+            # 1×1 block, eigenvalue `S[k, k] / T[k, k]`, possibly infinite: `(b S - a T) x = 0`
             a, b = S[k, k], T[k, k]
             sc = max(abs(a) * bnorm, abs(b) * anorm, safmin)
             a, b = a / sc, b / sc
@@ -492,7 +495,12 @@ function _gschur_vectors(S::AbstractMatrix{R}, T::AbstractMatrix{R}, Z::Abstract
             k += 1
         end
     end
-    V = Z * X
+    return Z * X
+end
+
+# Scale each column of `V` so that its largest component has `|re| + |im| = 1`.
+function _normalize_ggev!(V::AbstractMatrix)
+    safmin = floatmin(real(eltype(V)))
     for v in eachcol(V)
         vmax = maximum(z -> abs(real(z)) + abs(imag(z)), v)
         vmax >= safmin && (v ./= vmax)
@@ -508,7 +516,7 @@ function LinearAlgebra.eigen!(A::StridedMatrix{T}, B::StridedMatrix{T};
     _hessenberg_triangular!(A, B, nothing, Z)
     _qz!(A, B, nothing, Z)
     vals = _gschur_values(A, B)
-    vecs = _gschur_vectors(A, B, Z, vals)
+    vecs = _normalize_ggev!(_gschur_vectors(A, B, Z, vals))
     return GeneralizedEigen(LinearAlgebra.sorteig!(vals, vecs, sortby)...)
 end
 
