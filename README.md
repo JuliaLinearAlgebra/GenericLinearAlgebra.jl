@@ -21,7 +21,7 @@ julia> norm(A)
 6.370285271475041598951769618847832429030388948627697440637424244721679386430589
 ```
 
-The package also includes functions for the blocked Cholesky and QR factorization, the self-adjoint (symmetric) and the general eigenvalue problem. These routines can be accessed by fully qualifying the names
+The package also includes functions for the blocked Cholesky and QR factorization, the self-adjoint (symmetric) and the general eigenvalue problem, and the generalized eigenvalue problem (`eigen(A, B)`, `eigvals(A, B)`, `schur(A, B)`) for real matrices. These routines can be accessed by fully qualifying the names
 
 ```jl
 julia> using GenericLinearAlgebra
