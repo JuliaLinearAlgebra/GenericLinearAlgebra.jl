@@ -503,6 +503,7 @@ end
 function LinearAlgebra.eigen!(A::StridedMatrix{T}, B::StridedMatrix{T};
                               sortby::Union{Function,Nothing} = LinearAlgebra.eigsortby) where {T<:Real}
     n = _check_pencil(A, B)
+    issymmetric(A) && _isposdef(B) && return eigen!(Symmetric(A), Symmetric(B); sortby)
     Z = Matrix{T}(I, n, n)
     _hessenberg_triangular!(A, B, nothing, Z)
     _qz!(A, B, nothing, Z)
@@ -514,7 +515,59 @@ end
 function LinearAlgebra.eigvals!(A::StridedMatrix{T}, B::StridedMatrix{T};
                                 sortby::Union{Function,Nothing} = LinearAlgebra.eigsortby) where {T<:Real}
     _check_pencil(A, B)
+    issymmetric(A) && _isposdef(B) &&
+        return LinearAlgebra.sorteig!(eigvals!(Symmetric(A), Symmetric(B)), sortby)
     _hessenberg_triangular!(A, B, nothing, nothing)
     _qz!(A, B, nothing, nothing)
     return LinearAlgebra.sorteig!(_gschur_values(A, B), sortby)
 end
+
+# Symmetric-definite pencils: with `B = UᴴU`, the eigenvalues are those of the Hermitian
+# `M = U⁻ᴴ A U⁻¹`, and its eigenvectors `W` give `V = U⁻¹ W` with `Vᴴ B V = I`. `B` must be
+# positive definite.
+
+# The Cholesky factor `U` of `B` and `0`, or `j > 0` if `B` is not positive definite,
+# with `j` the first failed pivot. A pivot must be positive: the generic `cholesky!` of
+# some Julia versions accepts a zero one.
+function _cholesky_definite!(B)
+    C = cholesky!(B; check = false)
+    U = C.U
+    issuccess(C) || return U, C.info
+    j = findfirst(j -> !(real(U[j, j]) > 0), axes(U, 1))
+    return U, j === nothing ? 0 : j
+end
+
+_isposdef(B) = ishermitian(B) && iszero(_cholesky_definite!(Hermitian(copy(B)))[2])
+
+function _definite_reduce!(A, B)
+    U, info = _cholesky_definite!(B)
+    iszero(info) || throw(PosDefException(info))
+    M = rdiv!(ldiv!(U', Matrix(A)), U)
+    return Hermitian(M), U
+end
+
+function _definite_eigen!(A, B, sortby)
+    M, U = _definite_reduce!(A, B)
+    vals, W = eigen!(M)
+    return GeneralizedEigen(LinearAlgebra.sorteig!(vals, ldiv!(U, W), sortby)...)
+end
+
+function _definite_eigvals!(A, B, sortby)
+    M, _ = _definite_reduce!(A, B)
+    return LinearAlgebra.sorteig!(eigvals!(M), sortby)
+end
+
+const _RealHermSym{T<:Real,S} = Union{Symmetric{T,S},Hermitian{T,S}}
+
+LinearAlgebra.eigen!(A::_RealHermSym{T,<:StridedMatrix}, B::_RealHermSym{T,<:StridedMatrix};
+                     sortby::Union{Function,Nothing} = nothing) where {T<:Real} =
+    _definite_eigen!(A, B, sortby)
+LinearAlgebra.eigen!(A::Hermitian{T,<:StridedMatrix}, B::Hermitian{T,<:StridedMatrix};
+                     sortby::Union{Function,Nothing} = nothing) where {T<:Complex} =
+    _definite_eigen!(A, B, sortby)
+LinearAlgebra.eigvals!(A::_RealHermSym{T,<:StridedMatrix}, B::_RealHermSym{T,<:StridedMatrix};
+                       sortby::Union{Function,Nothing} = nothing) where {T<:Real} =
+    _definite_eigvals!(A, B, sortby)
+LinearAlgebra.eigvals!(A::Hermitian{T,<:StridedMatrix}, B::Hermitian{T,<:StridedMatrix};
+                       sortby::Union{Function,Nothing} = nothing) where {T<:Complex} =
+    _definite_eigvals!(A, B, sortby)

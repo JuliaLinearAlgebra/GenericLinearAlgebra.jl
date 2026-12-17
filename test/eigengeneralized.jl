@@ -112,3 +112,49 @@ nearest_distance(a, b) = maximum(x -> minimum(y -> abs(x - y), b), a; init = 0.0
         @test occursin("implemented only for real pencils", err.msg)
     end
 end
+
+@testset "Symmetric-definite generalized eigenproblem" begin
+    Random.seed!(4321)
+    @testset "$T, n = $n" for T in (BigFloat, Double64), n in (1, 4, 20)
+        A = randn(n, n)
+        A = A + A'
+        C = randn(n, n)
+        B = C'C + I
+        At, Bt = T.(A), T.(B)
+        F = eigen(Symmetric(At), Symmetric(Bt))
+        @test eltype(F.values) === T
+        @test issorted(F.values)
+        @test F.values ≈ eigvals(Symmetric(A), Symmetric(B))
+        @test F.vectors' * Bt * F.vectors ≈ I
+        @test gen_backward_error(At, Bt, F) < 30 * n * eps(T)
+        @test eigvals(Symmetric(At), Symmetric(Bt)) ≈ F.values
+        @test eigvals(Symmetric(tril(At), :L), Hermitian(triu(Bt))) ≈ F.values
+        # A symmetric `A` with a positive definite `B` takes the same path
+        @test eigen(At, Bt).values == F.values
+        @test eigvals(At, Bt) == eigvals(Symmetric(At), Symmetric(Bt))
+    end
+
+    @testset "complex Hermitian" begin
+        A = randn(ComplexF64, 5, 5)
+        A = A + A'
+        C = randn(ComplexF64, 5, 5)
+        B = C'C + I
+        F = eigen(Hermitian(big.(A)), Hermitian(big.(B)))
+        @test eltype(F.values) === BigFloat
+        @test F.values ≈ eigvals(Hermitian(A), Hermitian(B))
+        @test F.vectors' * big.(B) * F.vectors ≈ I
+        @test eigvals(Hermitian(big.(A)), Hermitian(big.(B))) ≈ F.values
+    end
+
+    @testset "indefinite B" begin
+        A, B = big.([1.0 0; 0 1]), big.([1.0 0; 0 -1])
+        @test_throws PosDefException eigen(Symmetric(A), Symmetric(B))
+        @test_throws PosDefException eigvals(Symmetric(A), Symmetric(B))
+        @test eigvals(A, B) == [-1, 1]
+        # A zero pivot is not positive: the pencil goes to the QZ algorithm
+        Z1 = zeros(BigFloat, 1, 1)
+        @test_throws PosDefException eigen(Symmetric(Z1), Symmetric(Z1))
+        @test isnan(only(eigvals(Z1, Z1)))
+        @test only(eigvals(ones(BigFloat, 1, 1), Z1)) == Inf
+    end
+end
