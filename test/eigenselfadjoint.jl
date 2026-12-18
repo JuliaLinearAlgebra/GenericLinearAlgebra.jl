@@ -1,4 +1,15 @@
-using Test, GenericLinearAlgebra, LinearAlgebra, Quaternions
+using Test, GenericLinearAlgebra, LinearAlgebra, Quaternions, DoubleFloats
+
+# `f()` throws an `ArgumentError` whose message contains `msg`.
+function throws_argumenterror(f, msg)
+    err = try
+        f()
+        nothing
+    catch e
+        e
+    end
+    return err isa ArgumentError && occursin(msg, err.msg)
+end
 
 @testset "The selfadjoint eigen problem" begin
     n = 50
@@ -166,6 +177,104 @@ using Test, GenericLinearAlgebra, LinearAlgebra, Quaternions
             A = Hermitian(Diagonal([1.0, 2.0]))
             @test eigvals(A) == diag(A)
             @test eigen(A).values == diag(A)
+        end
+    end
+
+    @testset "eigenvalues selected by index or interval" begin
+        m = 30
+        @testset "$(typeof(A).name.name){$(eltype(A))}" for A in (
+            Symmetric(big.(randn(m, m)), :U),
+            Symmetric(big.(randn(m, m)), :L),
+            Hermitian(big.(randn(ComplexF64, m, m)), :U),
+            Hermitian(big.(randn(ComplexF64, m, m)), :L),
+            Symmetric(Double64.(randn(m, m))),
+            SymTridiagonal(big.(randn(m)), big.(randn(m - 1))),
+        )
+            T = real(eltype(A))
+            λ = eigvals(A)
+            tol = 20 * eps(T) * opnorm(Matrix(A))
+            restol = m * eps(T) * opnorm(Matrix(A))
+            @test eigmin(A) ≈ λ[1] atol = tol
+            @test eigmax(A) ≈ λ[end] atol = tol
+            @test @inferred(eigvals(A, 1:m)) ≈ λ atol = tol
+            @test eigvals(A, 4:9) ≈ λ[4:9] atol = tol
+            @test eigvals(A, -Inf, Inf) ≈ λ atol = tol
+            # interval endpoints halfway between eigenvalues, so the count is unambiguous
+            vl, vu = (λ[4] + λ[5]) / 2, (λ[9] + λ[10]) / 2
+            @test eigvals(A, vl, vu) ≈ λ[5:9] atol = tol
+            @test isempty(eigvals(A, λ[end] + 1, λ[end] + 2))
+
+            M = Matrix(A)
+            for (E, idx) in ((eigen(A, 4:9), 4:9), (eigen(A, vl, vu), 5:9))
+                @test E.values ≈ λ[idx] atol = tol
+                @test norm(M * E.vectors - E.vectors * Diagonal(E.values)) < restol
+                @test E.vectors' * E.vectors ≈ I
+            end
+            E = eigen(A, λ[end] + 1, λ[end] + 2)
+            @test size(E.vectors) == (m, 0)
+        end
+
+        @testset "repeated eigenvalues" begin
+            Q = Matrix(qr(big.(randn(m, m))).Q)
+            λ = BigFloat[fill(1, 10); fill(2, 15); fill(5, 5)]
+            A = Symmetric(Q * Diagonal(λ) * Q')
+            tol = 20 * eps(BigFloat) * 5
+            @test eigvals(A, 8:28) ≈ λ[8:28] atol = tol
+            @test eigvals(A, 3//2, 3) ≈ fill(2, 15) atol = tol
+            E = eigen(A, 3//2, 3)
+            @test size(E.vectors) == (m, 15)
+            @test E.vectors' * E.vectors ≈ I
+            # Both endpoints are eigenvalues of D; the interval is (vl, vu].
+            D = SymTridiagonal(BigFloat[1, 2, 1, 2, 1, 3], zeros(BigFloat, 5))
+            @test eigvals(D, 1:6) ≈ [1, 1, 1, 2, 2, 3]
+            @test eigvals(D, 1, 2) ≈ [2, 2]
+            @test eigvals(D, 0, 1) ≈ [1, 1, 1]
+            @test isempty(eigvals(D, 3, 4))
+        end
+
+        @testset "SymTridiagonal with sortby" begin
+            S = SymTridiagonal(big.(randn(8)), big.(randn(7)))
+            λ = eigvals(S)
+            vl, vu = (λ[2] + λ[3]) / 2, (λ[6] + λ[7]) / 2
+            @test eigvals!(copy(S), 3:6; sortby = LinearAlgebra.eigsortby) == eigvals(S, 3:6)
+            @test eigvals!(copy(S), 3:6; sortby = -) == reverse(eigvals(S, 3:6))
+            @test eigvals!(copy(S), vl, vu; sortby = -) == reverse(eigvals(S, vl, vu))
+            for E in (eigen!(copy(S), 3:6; sortby = -), eigen!(copy(S), vl, vu; sortby = -))
+                @test issorted(E.values; rev = true)
+                @test norm(Matrix(S) * E.vectors - E.vectors * Diagonal(E.values)) <
+                      100 * eps(BigFloat) * opnorm(Matrix(S))
+            end
+        end
+
+        @testset "Quaternion Hermitian" begin
+            V = qr([Quaternion(randn(4)...) for i = 1:m, j = 1:m]).Q
+            A = Hermitian(V * Diagonal(1.0:m) * V' |> t -> (t + t') / 2)
+            @test eigvals!(copy(A), 1:3) ≈ 1:3
+            @test eigvals!(copy(A), 9.5, 12.5) ≈ 10:12
+        end
+
+        @testset "BLAS types still use LAPACK" begin
+            A = Symmetric(randn(5, 5))
+            @test which(eigvals!, (typeof(A), UnitRange{Int})).module === LinearAlgebra
+            @test eigmin(A) ≈ eigmin(Symmetric(big.(A)))
+        end
+
+        @testset "argument checks" begin
+            A = Symmetric(big.([2.0 1; 1 3]))
+            S = SymTridiagonal(big.([2.0, 3]), big.([1.0]))
+            for B in (A, S)
+                @test throws_argumenterror(() -> eigvals(B, 0:1),
+                    "illegal choice of eigenvalue indices (il = 0, iu = 1), which must be between 1 and n = 2")
+                @test throws_argumenterror(() -> eigen(B, 2:3), "illegal choice of eigenvalue indices (il = 2, iu = 3)")
+                @test throws_argumenterror(() -> eigvals(B, 2:1), "illegal choice of eigenvalue indices (il = 2, iu = 1)")
+                @test throws_argumenterror(() -> eigvals(B, 3, 1), "lower boundary, 3, must be less than upper boundary, 1")
+                @test throws_argumenterror(() -> eigen(B, 1, 1), "lower boundary, 1, must be less than upper boundary, 1")
+            end
+            Z = Symmetric(zeros(BigFloat, 0, 0))
+            @test eigvals(Z, 0, 1) == BigFloat[]
+            @test size(eigen(Z, 0, 1).vectors) == (0, 0)
+            @test throws_argumenterror(() -> eigmin(Z),
+                "illegal choice of eigenvalue indices (il = 1, iu = 1), which must be between 1 and n = 0")
         end
     end
 

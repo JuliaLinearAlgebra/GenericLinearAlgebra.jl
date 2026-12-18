@@ -44,9 +44,12 @@ function Base.getproperty(F::Schur, s::Symbol)
     end
 end
 
-# We currently absorb extra unsupported keywords in kwargs. These could e.g. be scale and permute. Do we want to check that these are false?
+# The Schur form `T = Wᴴ H W` of `H` overwrites `H.data` on and above the subdiagonal
+# (the entries below it are not part of `T`); `W` is the product of the rotations `G'`.
+# Unless it is `nothing`, `Z` is replaced by `Z W`.
 function _schur!(
-    H::UpperHessenberg{T};
+    H::UpperHessenberg{T},
+    Z = nothing;
     tol = eps(real(T)),
     shiftmethod = :Francis,
     maxiter = 30 * size(H, 1),
@@ -116,12 +119,12 @@ function _schur!(
             if shiftmethod == :Francis
                 # @debug "Francis double shift!" HH[iend, iend-1] HH[iend-1, iend-2]
 
-                doubleShiftQR!(HH, τ, t, d, istart, iend)
+                doubleShiftQR!(HH, τ, Z, t, d, istart, iend)
             elseif shiftmethod == :Rayleigh
                 # @debug "Single shift with Rayleigh shift!" HH[iend, iend-1]
 
                 # Run a bulge chase
-                singleShiftQR!(HH, τ, Hmm, istart, iend)
+                singleShiftQR!(HH, τ, Z, Hmm, istart, iend)
             else
                 throw(
                     ArgumentError(
@@ -145,6 +148,7 @@ LinearAlgebra.schur!(A::StridedMatrix; kwargs...) = _schur!(A; kwargs...)
 function singleShiftQR!(
     HH::StridedMatrix,
     τ::Rotation,
+    Z,
     shift::Number,
     istart::Integer,
     iend::Integer,
@@ -160,6 +164,7 @@ function singleShiftQR!(
     lmul!(G, view(HH, :, istart:m))
     rmul!(view(HH, 1:min(istart + 2, iend), :), G')
     lmul!(G, τ)
+    Z === nothing || rmul!(Z, G')
     for i = istart:iend-2
         G, _ = givens(HH[i+1, i], HH[i+2, i], i + 1, i + 2)
         lmul!(G, view(HH, :, i:m))
@@ -169,7 +174,7 @@ function singleShiftQR!(
             HH[i+3, i+1] = 0
         end
         rmul!(view(HH, 1:min(i + 3, iend), :), G')
-        # mul!(G, τ)
+        Z === nothing || rmul!(Z, G')
     end
     return HH
 end
@@ -177,6 +182,7 @@ end
 function doubleShiftQR!(
     HH::StridedMatrix,
     τ::Rotation,
+    Z,
     shiftTrace::Number,
     shiftDeterminant::Number,
     istart::Integer,
@@ -211,6 +217,7 @@ function doubleShiftQR!(
     rmul!(vHH, G2')
     lmul!(G1, τ)
     lmul!(G2, τ)
+    Z === nothing || (rmul!(Z, G1'); rmul!(Z, G2'))
     for i = istart:iend-2
         for j = 1:2
             if i + j + 1 > iend
@@ -230,7 +237,7 @@ function doubleShiftQR!(
                 HH[i+4, i+j] = 0
             end
             rmul!(view(HH, 1:min(i + j + 2, iend), :), G')
-            # mul!(G, τ)
+            Z === nothing || rmul!(Z, G')
         end
     end
     return HH
@@ -287,4 +294,122 @@ function _eigvals!(S::Schur{T}; tol = eps(real(T))) where {T}
         vals[i] = HH[n, n]
     end
     return vals
+end
+
+# Rotate to upper triangular form each 2×2 diagonal block of the Schur form `T` that has
+# real eigenvalues (every 2×2 block, if `T` is complex), updating the Schur vectors `Z`.
+# Afterwards a nonzero `T[k+1, k]` marks a real 2×2 block with a complex conjugate pair
+# of eigenvalues. The blocks of `T` must be separated by exact zeros on the subdiagonal.
+function _split_schur_blocks!(T::AbstractMatrix, Z::AbstractMatrix)
+    n = size(T, 1)
+    for k in 1:n-1
+        iszero(T[k+1, k]) && continue
+        k + 2 <= n && !iszero(T[k+2, k+1]) &&
+            error("the Schur form has a diagonal block larger than 2×2 at index $k")
+        sc = max(abs(T[k, k]), abs(T[k, k+1]), abs(T[k+1, k]), abs(T[k+1, k+1]))
+        a, b, c, d = T[k, k] / sc, T[k, k+1] / sc, T[k+1, k] / sc, T[k+1, k+1] / sc
+        p = (a - d) / 2
+        disc = p * p + b * c
+        if eltype(T) <: Real
+            disc < 0 && continue
+            z = p + copysign(sqrt(disc), p)
+        else
+            sq = sqrt(disc)
+            z = real(conj(p) * sq) >= 0 ? p + sq : p - sq
+        end
+        # `(z, c)` is an eigenvector of the scaled block, with eigenvalue `d + z`; the
+        # choice of sign above avoids cancellation in `z`.
+        r = hypot(abs(z), abs(c))
+        cs, sn = z / r, c / r
+        _rotrows!(T, cs, sn, k, k + 1, k:n)
+        _rotcols!(T, cs, sn, k, k + 1, 1:k+1)
+        _rotcols!(Z, cs, sn, k, k + 1, axes(Z, 1))
+        T[k+1, k] = zero(eltype(T))
+    end
+    return T
+end
+
+# Eigenvalues of a Schur form `T` whose 2×2 blocks have been split where possible by
+# `_split_schur_blocks!`. The two members of a complex pair are exact conjugates. The
+# result is real if every eigenvalue is.
+_schur_values(T::AbstractMatrix{<:Complex}) = diag(T)
+function _schur_values(T::AbstractMatrix{R}) where {R<:Real}
+    n = size(T, 1)
+    any(k -> !iszero(T[k+1, k]), 1:n-1) || return diag(T)
+    vals = Vector{Complex{R}}(undef, n)
+    k = 1
+    while k <= n
+        if k < n && !iszero(T[k+1, k])
+            re, im, _ = _eig2x2(T[k, k], T[k+1, k], T[k, k+1], T[k+1, k+1],
+                                one(R), zero(R), one(R))
+            vals[k] = complex(re, im)
+            vals[k+1] = complex(re, -im)
+            k += 2
+        else
+            vals[k] = T[k, k]
+            k += 1
+        end
+    end
+    return vals
+end
+
+# Scale each column of `V` to unit 2-norm. A complex column is also multiplied by a
+# phase that makes its component of largest modulus real and positive.
+function _normalize_geev!(V::AbstractMatrix)
+    for v in eachcol(V)
+        v ./= norm(v)
+        if eltype(V) <: Complex
+            _, i = findmax(abs2.(v))
+            v .*= conj(v[i]) / abs(v[i])
+            v[i] = real(v[i])
+        end
+    end
+    return V
+end
+
+# Eigenvalues and eigenvectors of `Z H Zᴴ`, given the upper Hessenberg `H` and unitary
+# `Z`. `H` and `Z` are overwritten.
+function _eigen_hessenberg!(H::UpperHessenberg, Z::AbstractMatrix, sortby; kwargs...)
+    _schur!(H, Z; kwargs...)
+    S = triu!(H.data, -1)
+    _split_schur_blocks!(S, Z)
+    vals = _schur_values(S)
+    vecs = _normalize_geev!(_gschur_vectors(S, I, Z, vals))
+    return Eigen(LinearAlgebra.sorteig!(vals, vecs, sortby)...)
+end
+
+# The Schur form is computed without balancing; `permute` and `scale` are accepted for
+# compatibility with `LinearAlgebra.eigen` and have no effect. The eigenvectors are those
+# of the Schur form, found by back-substitution, multiplied by the Schur vectors.
+function LinearAlgebra.eigen!(
+    A::StridedMatrix;
+    permute::Bool = true,
+    scale::Bool = true,
+    sortby::Union{Function,Nothing} = LinearAlgebra.eigsortby,
+    kwargs...,
+)
+    n = LinearAlgebra.checksquare(A)
+    T = eltype(A)
+    n == 0 && return Eigen(zeros(T, 0), zeros(T, 0, 0))
+    if T <: Real
+        issymmetric(A) && return eigen!(Symmetric(A); sortby)
+    else
+        ishermitian(A) && return eigen!(Hermitian(A); sortby)
+    end
+    F = _hessenberg!(A)
+    Z = lmul!(F.Q, Matrix{T}(I, n, n))
+    return _eigen_hessenberg!(F.H, Z, sortby; kwargs...)
+end
+
+function LinearAlgebra.eigen!(
+    H::UpperHessenberg{<:Any,<:StridedMatrix};
+    permute::Bool = true,
+    scale::Bool = true,
+    sortby::Union{Function,Nothing} = LinearAlgebra.eigsortby,
+    kwargs...,
+)
+    n = LinearAlgebra.checksquare(H)
+    T = eltype(H)
+    n == 0 && return Eigen(zeros(T, 0), zeros(T, 0, 0))
+    return _eigen_hessenberg!(H, Matrix{T}(I, n, n), sortby; kwargs...)
 end
