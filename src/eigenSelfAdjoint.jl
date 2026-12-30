@@ -3,9 +3,9 @@ using LinearAlgebra
 using LinearAlgebra: givensAlgorithm
 
 ## EigenQ
-struct EigenQ{T}
+struct EigenQ{T,S<:StridedMatrix{T}}
     uplo::Char
-    factors::Matrix{T}
+    factors::S
     τ::Vector{T}
 end
 
@@ -102,8 +102,8 @@ Base.Array(Q::EigenQ{T}) where T = lmul!(Q, Matrix{T}(I, size(Q, 1), size(Q, 1))
 
 
 ## SymmetricTridiagonalFactorization
-struct SymmetricTridiagonalFactorization{T,Treal,S} <: Factorization{T}
-    reflectors::EigenQ{T}
+struct SymmetricTridiagonalFactorization{T,Treal,S,Q<:EigenQ{T}} <: Factorization{T}
+    reflectors::Q
     diagonals::SymTridiagonal{Treal,S}
 end
 
