@@ -161,6 +161,19 @@ using Test, GenericLinearAlgebra, LinearAlgebra, Quaternions
         end
     end
 
+    @testset "strided but not Matrix, uplo: $uplo, eltype: $T" for uplo in (:L, :U),
+        T in (BigFloat, Complex{BigFloat})
+
+        B = T.(randn(real(T) === T ? Float64 : ComplexF64, 5, 5))
+        A = Matrix(Hermitian(B + B'))
+        vals = eigvals(Hermitian(A, uplo))
+        strided() = Hermitian(view(copy(A), :, :), uplo)
+        @test eigvals!(strided()) ≈ vals
+        @test eigvals!(view(copy(A), :, :)) ≈ vals
+        F = eigen!(strided())
+        @test A * F.vectors ≈ F.vectors * Diagonal(F.values)
+    end
+
     if VERSION >= v"1.9"
         @testset "#139" begin
             A = Hermitian(Diagonal([1.0, 2.0]))
